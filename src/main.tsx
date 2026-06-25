@@ -113,6 +113,10 @@ function App() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  // Draft state for officer editing (local, not auto-saved)
+  const [draft, setDraft] = useState<Person | null>(null);
+  const [draftDirty, setDraftDirty] = useState(false);
+
   // ── Load initial data from server ────────────────────────
   useEffect(() => {
     let cancelled = false;
@@ -280,6 +284,11 @@ function App() {
 
   const deleteOfficer = useCallback(async (id: string) => {
     if (people.length <= 1) return;
+    const target = people.find((p) => p.id === id);
+    const confirmed = window.confirm(
+      `确定删除警员「${target?.name ?? id}」吗？此操作不可撤销。`
+    );
+    if (!confirmed) return;
     try {
       const updatedPeople = await apiDeletePerson(id);
       setPeople(updatedPeople);
@@ -293,28 +302,58 @@ function App() {
     } catch {
       setStorageMessage("删除失败");
     }
-  }, [people.length, activeId, editingId]);
+  }, [people, activeId, editingId]);
 
-  const updateOfficerField = useCallback(async (id: string, field: OfficerDraftField, value: string) => {
-    try {
-      const updatedPeople = await apiUpdatePerson(id, { [field]: value });
-      setPeople(updatedPeople);
-    } catch {
-      setStorageMessage("保存失败");
+  // Sync draft when editing target changes
+  useEffect(() => {
+    const target = people.find((p) => p.id === editingId);
+    if (target) {
+      setDraft(JSON.parse(JSON.stringify(target)));
+      setDraftDirty(false);
     }
+  }, [editingId, people]);
+
+  // Local draft setters (no API call)
+  const updateDraftField = useCallback((field: OfficerDraftField, value: string) => {
+    setDraft((prev) => prev ? { ...prev, [field]: value } : prev);
+    setDraftDirty(true);
   }, []);
 
-  const updateOfficerScore = useCallback(async (personId: string, capabilityKey: string, score: number) => {
+  const updateDraftScore = useCallback((capabilityKey: string, score: number) => {
     const normalizedScore = Math.max(0, Math.min(100, Math.round(score)));
+    setDraft((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        capabilities: prev.capabilities.map((cap) =>
+          cap.key === capabilityKey ? { ...cap, score: normalizedScore } : cap
+        ),
+      };
+    });
+    setDraftDirty(true);
+  }, []);
+
+  const saveOfficer = useCallback(async () => {
+    if (!draft) return;
     try {
-      const updatedPeople = await apiUpdatePerson(personId, {
-        capabilities: [{ key: capabilityKey, score: normalizedScore }],
+      const updatedPeople = await apiUpdatePerson(draft.id, {
+        name: draft.name,
+        phone: draft.phone,
+        department: draft.department,
+        role: draft.role,
+        level: draft.level,
+        manager: draft.manager,
+        summary: draft.summary,
+        gender: draft.gender,
+        capabilities: draft.capabilities,
       });
       setPeople(updatedPeople);
+      setDraftDirty(false);
+      setStorageMessage("警员信息已保存");
     } catch {
       setStorageMessage("保存失败");
     }
-  }, []);
+  }, [draft]);
 
   const addDimension = useCallback(async () => {
     try {
@@ -342,6 +381,11 @@ function App() {
 
   const deleteDimension = useCallback(async (key: string) => {
     if (dimensions.length <= 1) return;
+    const target = dimensions.find((d) => d.key === key);
+    const confirmed = window.confirm(
+      `确定删除维度「${target?.label ?? key}」吗？所有警员的该维度评分也将一并移除。`
+    );
+    if (!confirmed) return;
     try {
       const data = await apiDeleteDimension(key);
       setDimensions(data.dimensions);
@@ -350,7 +394,7 @@ function App() {
     } catch {
       setStorageMessage("删除维度失败");
     }
-  }, [dimensions.length]);
+  }, [dimensions]);
 
   // ── Loading / Error screens ─────────────────────────────
 
@@ -521,15 +565,18 @@ function App() {
           />
         )}
 
-        {activeModule === "officers" && editingPerson && (
+        {activeModule === "officers" && editingPerson && draft && (
           <OfficerManagement
-            editingPerson={editingPerson}
+            draft={draft}
+            editingId={editingId}
+            draftDirty={draftDirty}
             people={filteredPeople}
             onAdd={addOfficer}
             onDelete={deleteOfficer}
             onEdit={setEditingId}
-            onFieldChange={updateOfficerField}
-            onScoreChange={updateOfficerScore}
+            onFieldChange={updateDraftField}
+            onScoreChange={updateDraftScore}
+            onSave={saveOfficer}
           />
         )}
 
@@ -631,21 +678,27 @@ function CompareWorkspace({
 }
 
 function OfficerManagement({
-  editingPerson,
+  draft,
+  editingId,
+  draftDirty,
   people,
   onAdd,
   onDelete,
   onEdit,
   onFieldChange,
   onScoreChange,
+  onSave,
 }: {
-  editingPerson: Person;
+  draft: Person;
+  editingId: string;
+  draftDirty: boolean;
   people: Person[];
   onAdd: () => void;
   onDelete: (id: string) => void;
   onEdit: (id: string) => void;
-  onFieldChange: (id: string, field: OfficerDraftField, value: string) => void;
-  onScoreChange: (personId: string, capabilityKey: string, score: number) => void;
+  onFieldChange: (field: OfficerDraftField, value: string) => void;
+  onScoreChange: (capabilityKey: string, score: number) => void;
+  onSave: () => void;
 }) {
   return (
     <section className="management-grid">
@@ -654,7 +707,7 @@ function OfficerManagement({
         <div className="management-list">
           {people.map((person) => (
             <button
-              className={`management-row ${editingPerson.id === person.id ? "active" : ""}`}
+              className={`management-row ${editingId === person.id ? "active" : ""}`}
               type="button"
               key={person.id}
               onClick={() => onEdit(person.id)}
@@ -684,54 +737,57 @@ function OfficerManagement({
       </section>
 
       <section className="panel editor-panel">
-        <PanelTitle title="警员信息" extra="即时保存" />
+        <PanelTitle
+          title="警员信息"
+          extra={draftDirty ? "未保存" : ""}
+        />
         <div className="form-grid">
           <Field
             label="姓名"
-            value={editingPerson.name}
-            onChange={(value) => onFieldChange(editingPerson.id, "name", value)}
+            value={draft.name}
+            onChange={(value) => onFieldChange("name", value)}
           />
           <Field
             label="警号"
-            value={editingPerson.phone}
-            onChange={(value) => onFieldChange(editingPerson.id, "phone", value)}
+            value={draft.phone}
+            onChange={(value) => onFieldChange("phone", value)}
           />
           <Field
             label="单位"
-            value={editingPerson.department}
-            onChange={(value) => onFieldChange(editingPerson.id, "department", value)}
+            value={draft.department}
+            onChange={(value) => onFieldChange("department", value)}
           />
           <Field
             label="职务"
-            value={editingPerson.role}
-            onChange={(value) => onFieldChange(editingPerson.id, "role", value)}
+            value={draft.role}
+            onChange={(value) => onFieldChange("role", value)}
           />
           <Field
             label="级别"
-            value={editingPerson.level}
-            onChange={(value) => onFieldChange(editingPerson.id, "level", value)}
+            value={draft.level}
+            onChange={(value) => onFieldChange("level", value)}
           />
           <Field
             label="评估人"
-            value={editingPerson.manager}
-            onChange={(value) => onFieldChange(editingPerson.id, "manager", value)}
+            value={draft.manager}
+            onChange={(value) => onFieldChange("manager", value)}
           />
         </div>
 
         <label className="textarea-field">
           <span>评估摘要</span>
           <textarea
-            value={editingPerson.summary}
+            value={draft.summary}
             onChange={(event) =>
-              onFieldChange(editingPerson.id, "summary", event.target.value)
+              onFieldChange("summary", event.target.value)
             }
           />
         </label>
 
         <section className="score-editor-panel">
-          <PanelTitle title="能力维度数值" extra={`${averageScore(editingPerson).toFixed(1)} 分`} />
+          <PanelTitle title="能力维度数值" extra={`${averageScore(draft).toFixed(1)} 分`} />
           <div className="score-editor-grid">
-            {editingPerson.capabilities.map((capability) => (
+            {draft.capabilities.map((capability) => (
               <label className="score-editor-row" key={capability.key}>
                 <span>{capability.label}</span>
                 <input
@@ -740,7 +796,7 @@ function OfficerManagement({
                   max="100"
                   value={capability.score}
                   onChange={(event) =>
-                    onScoreChange(editingPerson.id, capability.key, Number(event.target.value))
+                    onScoreChange(capability.key, Number(event.target.value))
                   }
                 />
                 <input
@@ -750,13 +806,22 @@ function OfficerManagement({
                   max="100"
                   value={capability.score}
                   onChange={(event) =>
-                    onScoreChange(editingPerson.id, capability.key, Number(event.target.value))
+                    onScoreChange(capability.key, Number(event.target.value))
                   }
                 />
               </label>
             ))}
           </div>
         </section>
+
+        <button
+          className="primary-button full save-button"
+          type="button"
+          disabled={!draftDirty}
+          onClick={onSave}
+        >
+          保存修改
+        </button>
       </section>
     </section>
   );

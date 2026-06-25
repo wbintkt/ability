@@ -245,6 +245,15 @@ button {
   font-weight: 700;
 }
 
+.primary-button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.save-button {
+  margin-top: 4px;
+}
+
 .secondary-button,
 .danger-button {
   height: 36px;
