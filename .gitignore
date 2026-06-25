@@ -1,0 +1,11 @@
+node_modules
+dist
+.DS_Store
+*.local
+*.log
+node_modules/.tmp
+data/*
+!data/.gitkeep
+
+# Tauri
+src-tauri/target

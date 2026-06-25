@@ -1,0 +1,1054 @@
+import {
+  StrictMode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type ReactNode,
+} from "react";
+import { createRoot } from "react-dom/client";
+import {
+  BadgeCheck,
+  BarChart3,
+  Check,
+  Database,
+  Download,
+  ListChecks,
+  Loader2,
+  Plus,
+  RotateCcw,
+  Search,
+  Shield,
+  Target,
+  Trash2,
+  Upload,
+  UserRound,
+  UsersRound,
+} from "lucide-react";
+import { RadarChart } from "./components/RadarChart";
+import type { CapabilityScore, Person } from "./types/person";
+import {
+  createDimension as apiCreateDimension,
+  createPerson as apiCreatePerson,
+  deleteDimension as apiDeleteDimension,
+  deletePerson as apiDeletePerson,
+  downloadJson,
+  fetchDimensions,
+  fetchExportData,
+  fetchPeople,
+  importData,
+  resetData,
+  updateDimension as apiUpdateDimension,
+  updatePerson as apiUpdatePerson,
+} from "./api";
+import "./styles.css";
+
+type ModuleId = "compare" | "officers" | "dimensions";
+type OfficerDraftField =
+  | "name"
+  | "phone"
+  | "department"
+  | "role"
+  | "level"
+  | "manager"
+  | "gender"
+  | "summary";
+
+const chartColors = ["#2563eb", "#059669", "#d97706", "#7c3aed", "#0284c7"];
+
+const modules: Array<{
+  id: ModuleId;
+  label: string;
+  icon: ReactNode;
+  description: string;
+}> = [
+  {
+    id: "compare",
+    label: "能力比对",
+    icon: <BarChart3 size={18} />,
+    description: "对多名警员的能力模型进行雷达图比对与结论分析。",
+  },
+  {
+    id: "officers",
+    label: "警员管理",
+    icon: <UsersRound size={18} />,
+    description: "新增、删除警员，并维护警员基础信息和能力维度数值。",
+  },
+  {
+    id: "dimensions",
+    label: "能力维度管理",
+    icon: <ListChecks size={18} />,
+    description: "管理能力模型包含多少个维度，以及每个维度的名称。",
+  },
+];
+
+function averageScore(person: Person) {
+  if (person.capabilities.length === 0) return 0;
+  const total = person.capabilities.reduce((sum, item) => sum + item.score, 0);
+  return Math.round((total / person.capabilities.length) * 10) / 10;
+}
+
+function scoreStatus(score: number) {
+  if (score >= 85) return "优秀";
+  if (score >= 75) return "达标";
+  return "关注";
+}
+
+function capabilityScore(person: Person, capabilityKey: string) {
+  return person.capabilities.find((item) => item.key === capabilityKey)?.score ?? 0;
+}
+
+function App() {
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [activeModule, setActiveModule] = useState<ModuleId>("compare");
+  const [dimensions, setDimensions] = useState<CapabilityScore[]>([]);
+  const [people, setPeople] = useState<Person[]>([]);
+  const [query, setQuery] = useState("");
+  const [activeId, setActiveId] = useState("");
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [editingId, setEditingId] = useState("");
+  const [storageMessage, setStorageMessage] = useState("正在连接服务端…");
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  // ── Load initial data from server ────────────────────────
+  useEffect(() => {
+    let cancelled = false;
+    async function load() {
+      try {
+        const [dims, ppl] = await Promise.all([fetchDimensions(), fetchPeople()]);
+        if (cancelled) return;
+        setDimensions(dims);
+        setPeople(ppl);
+        setActiveId((prev) => prev || ppl[0]?.id || "");
+        setEditingId((prev) => prev || ppl[0]?.id || "");
+        setSelectedIds((prev) => (prev.length > 0 ? prev : ppl.slice(0, 3).map((p) => p.id)));
+        setStorageMessage("已连接服务端");
+      } catch (err) {
+        if (cancelled) return;
+        setError(err instanceof Error ? err.message : "连接服务端失败");
+        setStorageMessage("服务端连接失败");
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+    load();
+    return () => { cancelled = true; };
+  }, []);
+
+  const activeModuleMeta = modules.find((item) => item.id === activeModule) ?? modules[0];
+  const keyword = query.trim().toLowerCase();
+
+  const filteredPeople = useMemo(() => {
+    if (!keyword) return people;
+    return people.filter((person) =>
+      [person.name, person.phone, person.department, person.role]
+        .join(" ")
+        .toLowerCase()
+        .includes(keyword),
+    );
+  }, [people, keyword]);
+
+  const filteredDimensions = useMemo(() => {
+    if (!keyword) return dimensions;
+    return dimensions.filter((dimension) =>
+      [dimension.label, dimension.description].join(" ").toLowerCase().includes(keyword),
+    );
+  }, [dimensions, keyword]);
+
+  const selectedPeople = selectedIds
+    .map((id) => people.find((person) => person.id === id))
+    .filter(Boolean) as Person[];
+
+  const activePerson =
+    people.find((person) => person.id === activeId) ?? selectedPeople[0] ?? people[0];
+  const editingPerson =
+    people.find((person) => person.id === editingId) ?? people[0] ?? undefined;
+
+  const teamAverage =
+    people.length === 0
+      ? 0
+      : people.reduce((sum, person) => sum + averageScore(person), 0) / people.length;
+  const attentionCount = people.filter((person) => averageScore(person) < 75).length;
+
+  // ── Actions ─────────────────────────────────────────────
+
+  const applyServerData = useCallback(
+    (data: { dimensions: CapabilityScore[]; people: Person[] }) => {
+      setDimensions(data.dimensions);
+      setPeople(data.people);
+      const personIds = data.people.map((p) => p.id);
+      setActiveId((prev) => (personIds.includes(prev) ? prev : data.people[0]?.id ?? ""));
+      setEditingId((prev) => (personIds.includes(prev) ? prev : data.people[0]?.id ?? ""));
+      setSelectedIds((prev) => {
+        const valid = prev.filter((id) => personIds.includes(id));
+        return valid.length > 0 ? valid.slice(0, 5) : data.people.slice(0, 3).map((p) => p.id);
+      });
+      setActiveModule("compare");
+    },
+    [],
+  );
+
+  const exportBackup = useCallback(async () => {
+    try {
+      const data = await fetchExportData();
+      downloadJson(
+        `警员能力模型备份-${new Date().toISOString().slice(0, 10)}.json`,
+        data,
+      );
+      setStorageMessage("备份文件已导出");
+    } catch {
+      setStorageMessage("导出失败");
+    }
+  }, []);
+
+  const importBackup = useCallback((event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
+        const parsed = JSON.parse(String(reader.result ?? ""));
+        const data = await importData(parsed);
+        applyServerData(data);
+        setStorageMessage("备份数据已导入");
+      } catch {
+        setStorageMessage("导入失败：文件格式不正确");
+        window.alert("无法读取该备份文件，请确认它是系统导出的 JSON 文件。");
+      }
+    };
+    reader.readAsText(file);
+  }, [applyServerData]);
+
+  const resetLocalData = useCallback(async () => {
+    const confirmed = window.confirm("确定恢复为默认样例数据吗？当前数据会被覆盖。");
+    if (!confirmed) return;
+    try {
+      const data = await resetData();
+      applyServerData(data);
+      setStorageMessage("已恢复默认样例数据");
+    } catch {
+      setStorageMessage("恢复失败");
+    }
+  }, [applyServerData]);
+
+  const toggleCompare = useCallback((person: Person) => {
+    setActiveId(person.id);
+    setSelectedIds((current) => {
+      if (current.includes(person.id)) {
+        return current.length === 1
+          ? current
+          : current.filter((id) => id !== person.id);
+      }
+      if (current.length >= 5) return [...current.slice(1), person.id];
+      return [...current, person.id];
+    });
+  }, []);
+
+  const addOfficer = useCallback(async () => {
+    try {
+      const nextIndex = people.length + 1;
+      const newPeople = await apiCreatePerson({
+        name: `新警员${nextIndex}`,
+        phone: `NO${String(nextIndex).padStart(4, "0")}`,
+        department: "未分配单位",
+        role: "警员",
+        level: "警员",
+        manager: "管理员",
+        status: "active",
+        tags: [],
+        summary: "请补充评估摘要。",
+        gender: "男",
+      });
+      setPeople(newPeople);
+      const newId = newPeople[0]?.id ?? "";
+      if (newId) {
+        setActiveId(newId);
+        setEditingId(newId);
+        setSelectedIds((current) => [newId, ...current].slice(0, 5));
+      }
+      setActiveModule("officers");
+      setStorageMessage("警员已新增");
+    } catch {
+      setStorageMessage("新增失败");
+    }
+  }, [people.length]);
+
+  const deleteOfficer = useCallback(async (id: string) => {
+    if (people.length <= 1) return;
+    try {
+      const updatedPeople = await apiDeletePerson(id);
+      setPeople(updatedPeople);
+      setSelectedIds((current) => {
+        const next = current.filter((item) => item !== id);
+        return next.length > 0 ? next : [updatedPeople[0].id];
+      });
+      if (activeId === id) setActiveId(updatedPeople[0].id);
+      if (editingId === id) setEditingId(updatedPeople[0].id);
+      setStorageMessage("警员已删除");
+    } catch {
+      setStorageMessage("删除失败");
+    }
+  }, [people.length, activeId, editingId]);
+
+  const updateOfficerField = useCallback(async (id: string, field: OfficerDraftField, value: string) => {
+    try {
+      const updatedPeople = await apiUpdatePerson(id, { [field]: value });
+      setPeople(updatedPeople);
+    } catch {
+      setStorageMessage("保存失败");
+    }
+  }, []);
+
+  const updateOfficerScore = useCallback(async (personId: string, capabilityKey: string, score: number) => {
+    const normalizedScore = Math.max(0, Math.min(100, Math.round(score)));
+    try {
+      const updatedPeople = await apiUpdatePerson(personId, {
+        capabilities: [{ key: capabilityKey, score: normalizedScore }],
+      });
+      setPeople(updatedPeople);
+    } catch {
+      setStorageMessage("保存失败");
+    }
+  }, []);
+
+  const addDimension = useCallback(async () => {
+    try {
+      const data = await apiCreateDimension({
+        label: `新能力维度${dimensions.length + 1}`,
+        description: "自定义能力维度",
+      });
+      setDimensions(data.dimensions);
+      setPeople(data.people);
+      setStorageMessage("维度已新增");
+    } catch {
+      setStorageMessage("新增维度失败");
+    }
+  }, [dimensions.length]);
+
+  const updateDimensionName = useCallback(async (key: string, label: string) => {
+    try {
+      const data = await apiUpdateDimension(key, { label });
+      setDimensions(data.dimensions);
+      setPeople(data.people);
+    } catch {
+      setStorageMessage("更新维度失败");
+    }
+  }, []);
+
+  const deleteDimension = useCallback(async (key: string) => {
+    if (dimensions.length <= 1) return;
+    try {
+      const data = await apiDeleteDimension(key);
+      setDimensions(data.dimensions);
+      setPeople(data.people);
+      setStorageMessage("维度已删除");
+    } catch {
+      setStorageMessage("删除维度失败");
+    }
+  }, [dimensions.length]);
+
+  // ── Loading / Error screens ─────────────────────────────
+
+  if (loading) {
+    return (
+      <div className="app-shell">
+        <aside className="sidebar">
+          <div className="brand">
+            <span><Shield size={24} /></span>
+            <div><strong>警员能力模型系统</strong><small>能力评估工作台</small></div>
+          </div>
+        </aside>
+        <main className="main" style={{ display: "grid", placeItems: "center" }}>
+          <div style={{ textAlign: "center", color: "var(--muted)" }}>
+            <Loader2 size={32} style={{ animation: "spin 1s linear infinite", marginBottom: 12 }} />
+            <p>正在连接服务端…</p>
+          </div>
+        </main>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="app-shell">
+        <aside className="sidebar">
+          <div className="brand">
+            <span><Shield size={24} /></span>
+            <div><strong>警员能力模型系统</strong><small>能力评估工作台</small></div>
+          </div>
+        </aside>
+        <main className="main" style={{ display: "grid", placeItems: "center" }}>
+          <div style={{ textAlign: "center", color: "var(--red)" }}>
+            <p>服务端连接失败</p>
+            <small>{error}</small>
+            <br />
+            <button
+              className="primary-button"
+              type="button"
+              style={{ marginTop: 16 }}
+              onClick={() => window.location.reload()}
+            >
+              重试
+            </button>
+          </div>
+        </main>
+      </div>
+    );
+  }
+
+  // ── Main UI (unchanged from original) ───────────────────
+
+  return (
+    <div className="app-shell">
+      <aside className="sidebar">
+        <div className="brand">
+          <span>
+            <Shield size={24} />
+          </span>
+          <div>
+            <strong>警员能力模型系统</strong>
+            <small>能力评估工作台</small>
+          </div>
+        </div>
+
+        <nav className="nav">
+          {modules.map((item) => (
+            <button
+              className={activeModule === item.id ? "active" : ""}
+              type="button"
+              key={item.id}
+              onClick={() => setActiveModule(item.id)}
+            >
+              {item.icon}
+              {item.label}
+            </button>
+          ))}
+        </nav>
+
+        <section className="storage-card">
+          <div>
+            <span>
+              <Database size={14} />
+              服务端数据
+            </span>
+            <small>{storageMessage}</small>
+          </div>
+          <div className="storage-actions">
+            <button
+              type="button"
+              title="导入备份"
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <Upload size={15} />
+            </button>
+            <button type="button" title="导出备份" onClick={exportBackup}>
+              <Download size={15} />
+            </button>
+            <button type="button" title="恢复默认数据" onClick={resetLocalData}>
+              <RotateCcw size={15} />
+            </button>
+          </div>
+          <input
+            ref={fileInputRef}
+            className="file-input"
+            type="file"
+            accept="application/json,.json"
+            onChange={importBackup}
+          />
+        </section>
+      </aside>
+
+      <main className="main">
+        <header className="topbar">
+          <div>
+            <h1>{activeModuleMeta.label}</h1>
+            <p>{activeModuleMeta.description}</p>
+          </div>
+          <label className="search-field">
+            <Search size={17} />
+            <input
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder={
+                activeModule === "dimensions"
+                  ? "搜索能力维度"
+                  : "搜索姓名、警号、单位"
+              }
+            />
+          </label>
+          {activeModule === "officers" ? (
+            <button className="primary-button" type="button" onClick={addOfficer}>
+              <Plus size={16} />
+              新增警员
+            </button>
+          ) : activeModule === "dimensions" ? (
+            <button className="primary-button" type="button" onClick={addDimension}>
+              <Plus size={16} />
+              新增维度
+            </button>
+          ) : (
+            <button className="primary-button" type="button" onClick={exportBackup}>
+              <Download size={16} />
+              导出报告
+            </button>
+          )}
+        </header>
+
+        <section className="summary-strip">
+          <Metric label="警员数量" value={people.length} icon={<UsersRound size={16} />} />
+          <Metric
+            label="平均得分"
+            value={teamAverage.toFixed(1)}
+            icon={<BarChart3 size={16} />}
+          />
+          <Metric label="需关注" value={attentionCount} icon={<Target size={16} />} />
+          <Metric label="能力维度" value={`${dimensions.length} 维`} icon={<BadgeCheck size={16} />} />
+        </section>
+
+        {activeModule === "compare" && activePerson && (
+          <CompareWorkspace
+            activePerson={activePerson}
+            filteredPeople={filteredPeople}
+            selectedIds={selectedIds}
+            selectedPeople={selectedPeople}
+            onActivePerson={setActiveId}
+            onToggleCompare={toggleCompare}
+          />
+        )}
+
+        {activeModule === "officers" && editingPerson && (
+          <OfficerManagement
+            editingPerson={editingPerson}
+            people={filteredPeople}
+            onAdd={addOfficer}
+            onDelete={deleteOfficer}
+            onEdit={setEditingId}
+            onFieldChange={updateOfficerField}
+            onScoreChange={updateOfficerScore}
+          />
+        )}
+
+        {activeModule === "dimensions" && (
+          <DimensionManagement
+            dimensions={filteredDimensions}
+            totalCount={dimensions.length}
+            onAdd={addDimension}
+            onDelete={deleteDimension}
+            onRename={updateDimensionName}
+          />
+        )}
+      </main>
+    </div>
+  );
+}
+
+// ── Sub-components (unchanged from original) ──────────────
+
+function CompareWorkspace({
+  activePerson,
+  filteredPeople,
+  selectedIds,
+  selectedPeople,
+  onActivePerson,
+  onToggleCompare,
+}: {
+  activePerson: Person;
+  filteredPeople: Person[];
+  selectedIds: string[];
+  selectedPeople: Person[];
+  onActivePerson: (id: string) => void;
+  onToggleCompare: (person: Person) => void;
+}) {
+  return (
+    <section className="workspace">
+      <section className="panel people-panel">
+        <PanelTitle title="评估对象" extra={`${selectedPeople.length}/5`} />
+        <div className="people-list">
+          {filteredPeople.map((person) => {
+            const selected = selectedIds.includes(person.id);
+            const active = activePerson.id === person.id;
+            const score = averageScore(person);
+            return (
+              <PersonRow
+                key={person.id}
+                person={person}
+                score={score}
+                selected={selected}
+                active={active}
+                onClick={() => onActivePerson(person.id)}
+                onToggle={() => onToggleCompare(person)}
+              />
+            );
+          })}
+        </div>
+      </section>
+
+      <section className="panel chart-panel">
+        <div className="chart-header">
+          <div className="officer-context">
+            <OfficerAvatar person={activePerson} large />
+            <div>
+              <span>当前评估对象</span>
+              <h2>{activePerson.name}</h2>
+              <p>
+                警号 {activePerson.phone} · {activePerson.department} · {activePerson.role}
+              </p>
+            </div>
+          </div>
+          <div className="current-score">
+            <strong>{averageScore(activePerson).toFixed(1)}</strong>
+            <span>综合得分</span>
+          </div>
+        </div>
+
+        <div className="legend">
+          {selectedPeople.map((person, index) => (
+            <span key={person.id}>
+              <i style={{ backgroundColor: chartColors[index % chartColors.length] }} />
+              {person.name}
+            </span>
+          ))}
+        </div>
+
+        <div className="radar-wrap">
+          <RadarChart people={selectedPeople} colors={chartColors} />
+        </div>
+
+        <DimensionTable people={selectedPeople} dimensions={activePerson.capabilities} />
+      </section>
+
+      <QuantitativeConclusion
+        people={selectedPeople}
+        dimensions={activePerson.capabilities}
+      />
+    </section>
+  );
+}
+
+function OfficerManagement({
+  editingPerson,
+  people,
+  onAdd,
+  onDelete,
+  onEdit,
+  onFieldChange,
+  onScoreChange,
+}: {
+  editingPerson: Person;
+  people: Person[];
+  onAdd: () => void;
+  onDelete: (id: string) => void;
+  onEdit: (id: string) => void;
+  onFieldChange: (id: string, field: OfficerDraftField, value: string) => void;
+  onScoreChange: (personId: string, capabilityKey: string, score: number) => void;
+}) {
+  return (
+    <section className="management-grid">
+      <section className="panel management-list-panel">
+        <PanelTitle title="警员列表" extra={`${people.length} 人`} />
+        <div className="management-list">
+          {people.map((person) => (
+            <button
+              className={`management-row ${editingPerson.id === person.id ? "active" : ""}`}
+              type="button"
+              key={person.id}
+              onClick={() => onEdit(person.id)}
+            >
+              <OfficerAvatar person={person} />
+              <span>
+                <strong>{person.name}</strong>
+                <small>
+                  {person.department} · {person.role}
+                </small>
+              </span>
+              <b>{averageScore(person).toFixed(1)}</b>
+              <Trash2
+                size={16}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onDelete(person.id);
+                }}
+              />
+            </button>
+          ))}
+        </div>
+        <button className="secondary-button full" type="button" onClick={onAdd}>
+          <Plus size={15} />
+          新增警员
+        </button>
+      </section>
+
+      <section className="panel editor-panel">
+        <PanelTitle title="警员信息" extra="即时保存" />
+        <div className="form-grid">
+          <Field
+            label="姓名"
+            value={editingPerson.name}
+            onChange={(value) => onFieldChange(editingPerson.id, "name", value)}
+          />
+          <Field
+            label="警号"
+            value={editingPerson.phone}
+            onChange={(value) => onFieldChange(editingPerson.id, "phone", value)}
+          />
+          <Field
+            label="单位"
+            value={editingPerson.department}
+            onChange={(value) => onFieldChange(editingPerson.id, "department", value)}
+          />
+          <Field
+            label="职务"
+            value={editingPerson.role}
+            onChange={(value) => onFieldChange(editingPerson.id, "role", value)}
+          />
+          <Field
+            label="级别"
+            value={editingPerson.level}
+            onChange={(value) => onFieldChange(editingPerson.id, "level", value)}
+          />
+          <Field
+            label="评估人"
+            value={editingPerson.manager}
+            onChange={(value) => onFieldChange(editingPerson.id, "manager", value)}
+          />
+        </div>
+
+        <label className="textarea-field">
+          <span>评估摘要</span>
+          <textarea
+            value={editingPerson.summary}
+            onChange={(event) =>
+              onFieldChange(editingPerson.id, "summary", event.target.value)
+            }
+          />
+        </label>
+
+        <section className="score-editor-panel">
+          <PanelTitle title="能力维度数值" extra={`${averageScore(editingPerson).toFixed(1)} 分`} />
+          <div className="score-editor-grid">
+            {editingPerson.capabilities.map((capability) => (
+              <label className="score-editor-row" key={capability.key}>
+                <span>{capability.label}</span>
+                <input
+                  type="range"
+                  min="0"
+                  max="100"
+                  value={capability.score}
+                  onChange={(event) =>
+                    onScoreChange(editingPerson.id, capability.key, Number(event.target.value))
+                  }
+                />
+                <input
+                  className="score-number"
+                  type="number"
+                  min="0"
+                  max="100"
+                  value={capability.score}
+                  onChange={(event) =>
+                    onScoreChange(editingPerson.id, capability.key, Number(event.target.value))
+                  }
+                />
+              </label>
+            ))}
+          </div>
+        </section>
+      </section>
+    </section>
+  );
+}
+
+function DimensionManagement({
+  dimensions,
+  totalCount,
+  onAdd,
+  onDelete,
+  onRename,
+}: {
+  dimensions: CapabilityScore[];
+  totalCount: number;
+  onAdd: () => void;
+  onDelete: (key: string) => void;
+  onRename: (key: string, label: string) => void;
+}) {
+  return (
+    <section className="panel dimension-management-panel">
+      <div className="dimension-topline">
+        <div>
+          <h2>能力维度管理</h2>
+          <p>当前模型共 {totalCount} 个维度。新增或删除维度后，所有警员的评分项会同步更新。</p>
+        </div>
+        <button className="primary-button" type="button" onClick={onAdd}>
+          <Plus size={16} />
+          新增维度
+        </button>
+      </div>
+
+      <div className="dimension-manage-list">
+        {dimensions.map((dimension, index) => (
+          <article className="dimension-manage-row" key={dimension.key}>
+            <span className="dimension-index">{String(index + 1).padStart(2, "0")}</span>
+            <label>
+              <span>维度名称</span>
+              <input
+                value={dimension.label}
+                onChange={(event) => onRename(dimension.key, event.target.value)}
+              />
+            </label>
+            <span className="dimension-key">{dimension.key}</span>
+            <button
+              className="danger-button"
+              type="button"
+              disabled={totalCount <= 1}
+              onClick={() => onDelete(dimension.key)}
+            >
+              <Trash2 size={15} />
+              删除
+            </button>
+          </article>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function PersonRow({
+  person,
+  score,
+  selected,
+  active,
+  onClick,
+  onToggle,
+}: {
+  person: Person;
+  score: number;
+  selected: boolean;
+  active: boolean;
+  onClick: () => void;
+  onToggle: () => void;
+}) {
+  return (
+    <button className={`person-row ${active ? "active" : ""}`} type="button" onClick={onClick}>
+      <OfficerAvatar person={person} />
+      <span className="person-main">
+        <strong>{person.name}</strong>
+        <small>
+          {person.department} · {person.role}
+        </small>
+      </span>
+      <span className={`score-tag ${score < 75 ? "warn" : ""}`}>
+        {score.toFixed(1)}
+        <small>{scoreStatus(score)}</small>
+      </span>
+      <span
+        className={`checkbox ${selected ? "checked" : ""}`}
+        onClick={(event) => {
+          event.stopPropagation();
+          onToggle();
+        }}
+      >
+        {selected && <Check size={13} />}
+      </span>
+    </button>
+  );
+}
+
+function Field({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <label className="field">
+      <span>{label}</span>
+      <input value={value} onChange={(event) => onChange(event.target.value)} />
+    </label>
+  );
+}
+
+function Metric({
+  icon,
+  label,
+  value,
+}: {
+  icon: ReactNode;
+  label: string;
+  value: string | number;
+}) {
+  return (
+    <article className="metric">
+      <span>{icon}</span>
+      <div>
+        <small>{label}</small>
+        <strong>{value}</strong>
+      </div>
+    </article>
+  );
+}
+
+function PanelTitle({ title, extra }: { title: string; extra?: string }) {
+  return (
+    <div className="panel-title">
+      <h2>{title}</h2>
+      {extra && <span>{extra}</span>}
+    </div>
+  );
+}
+
+function QuantitativeConclusion({
+  people,
+  dimensions,
+}: {
+  people: Person[];
+  dimensions: CapabilityScore[];
+}) {
+  const overallScores = people.map((person) => ({
+    person,
+    score: averageScore(person),
+  }));
+  const topOverallScore = Math.max(...overallScores.map((item) => item.score), 0);
+  const overallLeaders = overallScores.filter((item) => item.score === topOverallScore);
+  const leaderText = (leaders: Array<{ person: Person }>) =>
+    leaders.map((item) => item.person.name).join("、");
+
+  const dimensionLeaders = dimensions.map((dimension) => {
+    const scores = people.map((person) => ({
+      person,
+      score: capabilityScore(person, dimension.key),
+    }));
+    const topScore = Math.max(...scores.map((item) => item.score), 0);
+    const leaders = scores.filter((item) => item.score === topScore);
+    const firstLeader = leaders[0]?.person;
+    return {
+      dimension,
+      leaders,
+      score: topScore,
+      color:
+        firstLeader
+          ? chartColors[Math.max(people.findIndex((person) => person.id === firstLeader.id), 0) % chartColors.length]
+          : chartColors[0],
+    };
+  });
+
+  return (
+    <aside className="panel quantitative-panel">
+      <PanelTitle title="量化结论" extra={`${people.length} 人比对`} />
+
+      <section className="overall-leader">
+        <div>
+          <span>综合得分最高</span>
+          <h3>{overallLeaders.length > 0 ? leaderText(overallLeaders) : "暂无人员"}</h3>
+          <p>{overallLeaders.length > 1 ? "并列第 1" : "当前比对排名第 1"}</p>
+        </div>
+        <strong>
+          {topOverallScore.toFixed(1)}
+          <small>分</small>
+        </strong>
+      </section>
+
+      <section className="dimension-leader-section">
+        <div className="dimension-leader-title">
+          <h3>各维度最高分</h3>
+          <span>按当前选择人员计算</span>
+        </div>
+
+        <div className="dimension-leader-list">
+          {dimensionLeaders.map((item, index) => (
+            <article className="dimension-leader-row" key={item.dimension.key}>
+              <span className="dimension-rank">{String(index + 1).padStart(2, "0")}</span>
+              <div className="dimension-leader-main">
+                <strong>{item.dimension.label}</strong>
+                <span>
+                  <i style={{ backgroundColor: item.color }} />
+                  {leaderText(item.leaders)}
+                  {item.leaders.length > 1 && " 并列"}
+                </span>
+                <em>
+                  <b
+                    style={{
+                      width: `${item.score}%`,
+                      backgroundColor: item.color,
+                    }}
+                  />
+                </em>
+              </div>
+              <b className="dimension-leader-score">{item.score}</b>
+            </article>
+          ))}
+        </div>
+      </section>
+    </aside>
+  );
+}
+
+function DimensionTable({
+  people,
+  dimensions,
+}: {
+  people: Person[];
+  dimensions: CapabilityScore[];
+}) {
+  return (
+    <section className="dimension-table">
+      <div className="table-title">
+        <h2>维度得分</h2>
+        <span>满分 100</span>
+      </div>
+      <div className="compact-score-grid">
+        {dimensions.map((dimension) => (
+          <div className="score-row" key={dimension.key}>
+            <strong>{dimension.label}</strong>
+            <div className="score-bars">
+              {people.map((person, index) => {
+                const score =
+                  person.capabilities.find((item) => item.key === dimension.key)?.score ?? 0;
+                return (
+                  <span key={`${person.id}-${dimension.key}`}>
+                    <em>{person.name}</em>
+                    <i>
+                      <b
+                        style={{
+                          width: `${score}%`,
+                          backgroundColor: chartColors[index % chartColors.length],
+                        }}
+                      />
+                    </i>
+                    <small>{score}</small>
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function OfficerAvatar({
+  person,
+  large = false,
+}: {
+  person: Person;
+  large?: boolean;
+}) {
+  return (
+    <span className={`avatar ${large ? "large" : ""} ${person.gender === "女" ? "female" : ""}`}>
+      <UserRound size={large ? 28 : 20} />
+    </span>
+  );
+}
+
+createRoot(document.getElementById("root")!).render(
+  <StrictMode>
+    <App />
+  </StrictMode>,
+);
