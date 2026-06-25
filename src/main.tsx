@@ -910,54 +910,139 @@ function QuantitativeConclusion({
   people: Person[];
   dimensions: CapabilityScore[];
 }) {
-  const overallScores = people.map((person) => ({
-    person,
-    score: averageScore(person),
-  }));
-  const topOverallScore = Math.max(...overallScores.map((item) => item.score), 0);
+  const overallScores = people
+    .map((person) => ({ person, score: averageScore(person) }))
+    .sort((a, b) => b.score - a.score);
+
+  const topOverallScore = overallScores[0]?.score ?? 0;
   const overallLeaders = overallScores.filter((item) => item.score === topOverallScore);
-  const leaderText = (leaders: Array<{ person: Person }>) =>
-    leaders.map((item) => item.person.name).join("、");
+  const multiPerson = people.length > 1;
+
+  // 团队各维度平均分
+  const teamDimensionAverages = dimensions.map((dimension) => {
+    const total = people.reduce((sum, p) => sum + capabilityScore(p, dimension.key), 0);
+    return { key: dimension.key, label: dimension.label, avg: Math.round(total / people.length) };
+  });
 
   const dimensionLeaders = dimensions.map((dimension) => {
-    const scores = people.map((person) => ({
-      person,
-      score: capabilityScore(person, dimension.key),
-    }));
-    const topScore = Math.max(...scores.map((item) => item.score), 0);
+    const scores = people
+      .map((person) => ({
+        person,
+        score: capabilityScore(person, dimension.key),
+      }))
+      .sort((a, b) => b.score - a.score);
+    const topScore = scores[0]?.score ?? 0;
+    const secondScore = scores[1]?.score ?? topScore;
+    const gap = topScore - secondScore;
     const leaders = scores.filter((item) => item.score === topScore);
     const firstLeader = leaders[0]?.person;
+    const personIndex = firstLeader
+      ? people.findIndex((p) => p.id === firstLeader.id)
+      : 0;
     return {
       dimension,
       leaders,
       score: topScore,
-      color:
-        firstLeader
-          ? chartColors[Math.max(people.findIndex((person) => person.id === firstLeader.id), 0) % chartColors.length]
-          : chartColors[0],
+      gap,
+      color: chartColors[Math.max(personIndex, 0) % chartColors.length],
     };
   });
+
+  // 找出当前活跃人物的优劣势
+  const activePerson = people[0];
+  const strengths = activePerson
+    ? [...activePerson.capabilities]
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 3)
+    : [];
+  const weaknesses = activePerson
+    ? [...activePerson.capabilities]
+        .sort((a, b) => a.score - b.score)
+        .slice(-3)
+        .reverse()
+    : [];
 
   return (
     <aside className="panel quantitative-panel">
       <PanelTitle title="量化结论" extra={`${people.length} 人比对`} />
 
-      <section className="overall-leader">
-        <div>
-          <span>综合得分最高</span>
-          <h3>{overallLeaders.length > 0 ? leaderText(overallLeaders) : "暂无人员"}</h3>
-          <p>{overallLeaders.length > 1 ? "并列第 1" : "当前比对排名第 1"}</p>
-        </div>
-        <strong>
-          {topOverallScore.toFixed(1)}
-          <small>分</small>
-        </strong>
-      </section>
+      {multiPerson ? (
+        <>
+          {/* 多人对比：显示综合最高分 */}
+          <section className="overall-leader">
+            <div>
+              <span>综合得分最高</span>
+              <h3>{overallLeaders.length > 0 ? overallLeaders.map((l) => l.person.name).join("、") : "暂无人员"}</h3>
+              <p>
+                {overallLeaders.length > 1
+                  ? "并列第 1"
+                  : overallScores.length > 1
+                    ? `领先第 2 名 ${(topOverallScore - overallScores[1].score).toFixed(1)} 分`
+                    : "当前比对排名第 1"}
+              </p>
+            </div>
+            <strong>
+              {topOverallScore.toFixed(1)}
+              <small>分</small>
+            </strong>
+          </section>
+
+          {/* 团队维度平均 */}
+          <section className="team-average-strip">
+            {teamDimensionAverages.map((item) => (
+              <div key={item.key} className="team-avg-item">
+                <span>{item.label}</span>
+                <b>{item.avg}</b>
+              </div>
+            ))}
+          </section>
+        </>
+      ) : (
+        <>
+          {/* 单人模式：显示能力概况 */}
+          <section className="overall-leader single-overview">
+            <div>
+              <span>能力概况</span>
+              <h3>{activePerson?.name ?? "—"}</h3>
+              <p>
+                综合 {averageScore(activePerson!).toFixed(1)} 分 ·{" "}
+                {averageScore(activePerson!) >= 85 ? "优秀" : averageScore(activePerson!) >= 75 ? "达标" : "需关注"}
+              </p>
+            </div>
+            <strong>
+              {averageScore(activePerson!).toFixed(1)}
+              <small>分</small>
+            </strong>
+          </section>
+
+          {/* 优势与短板 */}
+          <div className="insight-grid">
+            <div className="insight-card strengths">
+              <span>优势维度</span>
+              {strengths.map((cap) => (
+                <div key={cap.key} className="insight-row">
+                  <em>{cap.label}</em>
+                  <b style={{ color: "var(--green)" }}>{cap.score}</b>
+                </div>
+              ))}
+            </div>
+            <div className="insight-card weaknesses">
+              <span>待提升维度</span>
+              {weaknesses.map((cap) => (
+                <div key={cap.key} className="insight-row">
+                  <em>{cap.label}</em>
+                  <b style={{ color: cap.score < 75 ? "var(--amber)" : "var(--muted)" }}>{cap.score}</b>
+                </div>
+              ))}
+            </div>
+          </div>
+        </>
+      )}
 
       <section className="dimension-leader-section">
         <div className="dimension-leader-title">
-          <h3>各维度最高分</h3>
-          <span>按当前选择人员计算</span>
+          <h3>{multiPerson ? "各维度最高分" : "各维度得分"}</h3>
+          <span>{multiPerson ? "按当前选择人员计算" : "满分 100"}</span>
         </div>
 
         <div className="dimension-leader-list">
@@ -966,11 +1051,21 @@ function QuantitativeConclusion({
               <span className="dimension-rank">{String(index + 1).padStart(2, "0")}</span>
               <div className="dimension-leader-main">
                 <strong>{item.dimension.label}</strong>
-                <span>
-                  <i style={{ backgroundColor: item.color }} />
-                  {leaderText(item.leaders)}
-                  {item.leaders.length > 1 && " 并列"}
-                </span>
+                {multiPerson ? (
+                  <span>
+                    <i style={{ backgroundColor: item.color }} />
+                    {item.leaders.map((l) => l.person.name).join("、")}
+                    {item.leaders.length > 1 && " 并列"}
+                    {item.gap > 0 && (
+                      <small className="gap-badge">+{item.gap}</small>
+                    )}
+                  </span>
+                ) : (
+                  <span>
+                    <i style={{ backgroundColor: chartColors[0] }} />
+                    {activePerson?.name ?? "—"}
+                  </span>
+                )}
                 <em>
                   <b
                     style={{
