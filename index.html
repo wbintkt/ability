@@ -3,7 +3,15 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>警员能力模型分析系统</title>
+    <script>
+      // 首屏前恢复用户选择的皮肤，避免主题闪烁
+      try {
+        var savedTheme = localStorage.getItem("ability-theme");
+        if (savedTheme) document.documentElement.dataset.theme = savedTheme;
+      } catch (error) {}
+    </script>
   </head>
   <body>
     <div id="root"></div>

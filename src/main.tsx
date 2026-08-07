@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type CSSProperties,
   type ReactNode,
 } from "react";
 import { createRoot } from "react-dom/client";
@@ -17,15 +18,18 @@ import {
   Download,
   ListChecks,
   Loader2,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   RotateCcw,
   Search,
   Shield,
+  Sun,
   Target,
   Trash2,
   Upload,
-  UserRound,
   UsersRound,
+  Zap,
 } from "lucide-react";
 import { RadarChart } from "./components/RadarChart";
 import type { CapabilityScore, Person } from "./types/person";
@@ -46,6 +50,7 @@ import {
 import "./styles.css";
 
 type ModuleId = "compare" | "officers" | "dimensions";
+type ThemeId = "fresh" | "tech";
 type OfficerDraftField =
   | "name"
   | "phone"
@@ -56,7 +61,15 @@ type OfficerDraftField =
   | "gender"
   | "summary";
 
-const chartColors = ["#2563eb", "#059669", "#d97706", "#7c3aed", "#0284c7"];
+const chartColorsByTheme: Record<ThemeId, string[]> = {
+  fresh: ["#3563e9", "#0ca678", "#f59e0b", "#8b5cf6", "#06b6d4"],
+  tech: ["#38bdf8", "#34d399", "#fbbf24", "#a78bfa", "#22d3ee"],
+};
+
+const themes: Array<{ id: ThemeId; label: string; icon: ReactNode }> = [
+  { id: "fresh", label: "清新", icon: <Sun size={14} /> },
+  { id: "tech", label: "科技", icon: <Zap size={14} /> },
+];
 
 const modules: Array<{
   id: ModuleId;
@@ -103,6 +116,13 @@ function capabilityScore(person: Person, capabilityKey: string) {
 function App() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [activeModule, setActiveModule] = useState<ModuleId>("compare");
+  const [theme, setTheme] = useState<ThemeId>(() =>
+    localStorage.getItem("ability-theme") === "tech" ? "tech" : "fresh",
+  );
+  // 默认收起侧栏；用户手动展开后记住选择
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(
+    () => localStorage.getItem("ability-sidebar") !== "expanded",
+  );
   const [dimensions, setDimensions] = useState<CapabilityScore[]>([]);
   const [people, setPeople] = useState<Person[]>([]);
   const [query, setQuery] = useState("");
@@ -142,6 +162,17 @@ function App() {
     return () => { cancelled = true; };
   }, []);
 
+  // ── Theme & sidebar preferences (persisted) ──────────────
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem("ability-theme", theme);
+  }, [theme]);
+
+  useEffect(() => {
+    localStorage.setItem("ability-sidebar", sidebarCollapsed ? "collapsed" : "expanded");
+  }, [sidebarCollapsed]);
+
+  const chartColors = chartColorsByTheme[theme];
   const activeModuleMeta = modules.find((item) => item.id === activeModule) ?? modules[0];
   const keyword = query.trim().toLowerCase();
 
@@ -241,13 +272,14 @@ function App() {
   }, [applyServerData]);
 
   const toggleCompare = useCallback((person: Person) => {
-    setActiveId(person.id);
     setSelectedIds((current) => {
       if (current.includes(person.id)) {
-        return current.length === 1
-          ? current
-          : current.filter((id) => id !== person.id);
+        if (current.length === 1) return current;
+        const next = current.filter((id) => id !== person.id);
+        setActiveId((prev) => (prev === person.id ? next[0] : prev));
+        return next;
       }
+      setActiveId(person.id);
       if (current.length >= 5) return [...current.slice(1), person.id];
       return [...current, person.id];
     });
@@ -448,7 +480,7 @@ function App() {
   // ── Main UI (unchanged from original) ───────────────────
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${sidebarCollapsed ? "collapsed" : ""}`}>
       <aside className="sidebar">
         <div className="brand">
           <span>
@@ -466,13 +498,30 @@ function App() {
               className={activeModule === item.id ? "active" : ""}
               type="button"
               key={item.id}
+              title={sidebarCollapsed ? item.label : undefined}
               onClick={() => setActiveModule(item.id)}
             >
               {item.icon}
-              {item.label}
+              <span className="nav-label">{item.label}</span>
             </button>
           ))}
         </nav>
+
+        <div className="theme-switch" role="group" aria-label="界面皮肤">
+          {themes.map((item) => (
+            <button
+              className={theme === item.id ? "active" : ""}
+              type="button"
+              key={item.id}
+              title={`${item.label}皮肤`}
+              aria-pressed={theme === item.id}
+              onClick={() => setTheme(item.id)}
+            >
+              {item.icon}
+              <span>{item.label}</span>
+            </button>
+          ))}
+        </div>
 
         <section className="storage-card">
           <div>
@@ -505,6 +554,19 @@ function App() {
             onChange={importBackup}
           />
         </section>
+
+        <button
+          className="collapse-toggle"
+          type="button"
+          aria-label={sidebarCollapsed ? "展开侧边栏" : "收起侧边栏"}
+          title={sidebarCollapsed ? "展开侧边栏" : "收起侧边栏"}
+          onClick={() => setSidebarCollapsed((current) => !current)}
+        >
+          {sidebarCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
+          <span className="collapse-label">
+            {sidebarCollapsed ? "展开" : "收起侧栏"}
+          </span>
+        </button>
       </aside>
 
       <main className="main">
@@ -560,6 +622,7 @@ function App() {
             filteredPeople={filteredPeople}
             selectedIds={selectedIds}
             selectedPeople={selectedPeople}
+            colors={chartColors}
             onActivePerson={setActiveId}
             onToggleCompare={toggleCompare}
           />
@@ -601,6 +664,7 @@ function CompareWorkspace({
   filteredPeople,
   selectedIds,
   selectedPeople,
+  colors,
   onActivePerson,
   onToggleCompare,
 }: {
@@ -608,6 +672,7 @@ function CompareWorkspace({
   filteredPeople: Person[];
   selectedIds: string[];
   selectedPeople: Person[];
+  colors: string[];
   onActivePerson: (id: string) => void;
   onToggleCompare: (person: Person) => void;
 }) {
@@ -656,22 +721,27 @@ function CompareWorkspace({
         <div className="legend">
           {selectedPeople.map((person, index) => (
             <span key={person.id}>
-              <i style={{ backgroundColor: chartColors[index % chartColors.length] }} />
+              <i style={{ backgroundColor: colors[index % colors.length] }} />
               {person.name}
             </span>
           ))}
         </div>
 
         <div className="radar-wrap">
-          <RadarChart people={selectedPeople} colors={chartColors} />
+          <RadarChart people={selectedPeople} colors={colors} />
         </div>
 
-        <DimensionTable people={selectedPeople} dimensions={activePerson.capabilities} />
+        <DimensionTable
+          people={selectedPeople}
+          dimensions={activePerson.capabilities}
+          colors={colors}
+        />
       </section>
 
       <QuantitativeConclusion
         people={selectedPeople}
         dimensions={activePerson.capabilities}
+        colors={colors}
       />
     </section>
   );
@@ -795,6 +865,7 @@ function OfficerManagement({
                   min="0"
                   max="100"
                   value={capability.score}
+                  style={{ "--fill": `${capability.score}%` } as CSSProperties}
                   onChange={(event) =>
                     onScoreChange(capability.key, Number(event.target.value))
                   }
@@ -905,7 +976,9 @@ function PersonRow({
           {person.department} · {person.role}
         </small>
       </span>
-      <span className={`score-tag ${score < 75 ? "warn" : ""}`}>
+      <span
+        className={`score-tag ${score >= 85 ? "excellent" : score < 75 ? "warn" : ""}`}
+      >
         {score.toFixed(1)}
         <small>{scoreStatus(score)}</small>
       </span>
@@ -971,9 +1044,11 @@ function PanelTitle({ title, extra }: { title: string; extra?: string }) {
 function QuantitativeConclusion({
   people,
   dimensions,
+  colors,
 }: {
   people: Person[];
   dimensions: CapabilityScore[];
+  colors: string[];
 }) {
   const overallScores = people
     .map((person) => ({ person, score: averageScore(person) }))
@@ -1009,7 +1084,7 @@ function QuantitativeConclusion({
       leaders,
       score: topScore,
       gap,
-      color: chartColors[Math.max(personIndex, 0) % chartColors.length],
+      color: colors[Math.max(personIndex, 0) % colors.length],
     };
   });
 
@@ -1023,8 +1098,7 @@ function QuantitativeConclusion({
   const weaknesses = activePerson
     ? [...activePerson.capabilities]
         .sort((a, b) => a.score - b.score)
-        .slice(-3)
-        .reverse()
+        .slice(0, 3)
     : [];
 
   return (
@@ -1071,7 +1145,9 @@ function QuantitativeConclusion({
               <h3>{activePerson?.name ?? "—"}</h3>
               <p>
                 综合 {averageScore(activePerson!).toFixed(1)} 分 ·{" "}
-                {averageScore(activePerson!) >= 85 ? "优秀" : averageScore(activePerson!) >= 75 ? "达标" : "需关注"}
+                <span style={{ whiteSpace: "nowrap" }}>
+                  {averageScore(activePerson!) >= 85 ? "优秀" : averageScore(activePerson!) >= 75 ? "达标" : "需关注"}
+                </span>
               </p>
             </div>
             <strong>
@@ -1127,7 +1203,7 @@ function QuantitativeConclusion({
                   </span>
                 ) : (
                   <span>
-                    <i style={{ backgroundColor: chartColors[0] }} />
+                    <i style={{ backgroundColor: colors[0] }} />
                     {activePerson?.name ?? "—"}
                   </span>
                 )}
@@ -1152,9 +1228,11 @@ function QuantitativeConclusion({
 function DimensionTable({
   people,
   dimensions,
+  colors,
 }: {
   people: Person[];
   dimensions: CapabilityScore[];
+  colors: string[];
 }) {
   return (
     <section className="dimension-table">
@@ -1177,7 +1255,7 @@ function DimensionTable({
                       <b
                         style={{
                           width: `${score}%`,
-                          backgroundColor: chartColors[index % chartColors.length],
+                          backgroundColor: colors[index % colors.length],
                         }}
                       />
                     </i>
@@ -1200,11 +1278,24 @@ function OfficerAvatar({
   person: Person;
   large?: boolean;
 }) {
+  const tone =
+    person.gender === "女"
+      ? "female"
+      : `tone-${(Math.abs(hashCode(person.id || person.name)) % 5) + 1}`;
   return (
-    <span className={`avatar ${large ? "large" : ""} ${person.gender === "女" ? "female" : ""}`}>
-      <UserRound size={large ? 28 : 20} />
+    <span className={`avatar ${large ? "large" : ""} ${tone}`}>
+      {person.name.trim().charAt(0) || "员"}
     </span>
   );
+}
+
+function hashCode(value: string) {
+  let hash = 0;
+  for (let index = 0; index < value.length; index += 1) {
+    hash = (hash << 5) - hash + value.charCodeAt(index);
+    hash |= 0;
+  }
+  return hash;
 }
 
 createRoot(document.getElementById("root")!).render(

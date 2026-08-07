@@ -1,3 +1,4 @@
+import { useId } from "react";
 import type { Person } from "../types/person";
 
 interface RadarChartProps {
@@ -5,9 +6,9 @@ interface RadarChartProps {
   colors: string[];
 }
 
-const size = 360;
+const size = 400;
 const center = size / 2;
-const radius = 118;
+const radius = 148;
 const levels = [20, 40, 60, 80, 100];
 
 const polarPoint = (index: number, total: number, valueRadius: number) => {
@@ -23,6 +24,7 @@ const pathFromPoints = (points: Array<{ x: number; y: number }>) =>
 
 export function RadarChart({ people, colors }: RadarChartProps) {
   const dimensions = people[0]?.capabilities ?? [];
+  const gradientPrefix = useId().replace(/[^a-zA-Z0-9]/g, "");
 
   if (people.length === 0 || dimensions.length === 0) {
     return (
@@ -39,6 +41,24 @@ export function RadarChart({ people, colors }: RadarChartProps) {
       role="img"
       aria-label="人员能力雷达图"
     >
+      <defs>
+        {people.map((person, personIndex) => {
+          const color = colors[personIndex % colors.length];
+          return (
+            <radialGradient
+              key={person.id}
+              id={`${gradientPrefix}-fill-${personIndex}`}
+              cx="50%"
+              cy="50%"
+              r="65%"
+            >
+              <stop offset="0%" stopColor={color} stopOpacity={people.length > 3 ? 0.1 : 0.16} />
+              <stop offset="100%" stopColor={color} stopOpacity={people.length > 3 ? 0.26 : 0.34} />
+            </radialGradient>
+          );
+        })}
+      </defs>
+
       <g>
         {levels.map((level) => {
           const points = dimensions.map((_, index) =>
@@ -48,7 +68,7 @@ export function RadarChart({ people, colors }: RadarChartProps) {
             <polygon
               key={level}
               points={pathFromPoints(points)}
-              className="radar-grid"
+              className={`radar-grid ${level === 100 ? "radar-grid-outer" : ""}`}
             />
           );
         })}
@@ -57,7 +77,7 @@ export function RadarChart({ people, colors }: RadarChartProps) {
       <g>
         {dimensions.map((dimension, index) => {
           const edge = polarPoint(index, dimensions.length, radius);
-          const label = polarPoint(index, dimensions.length, radius + 28);
+          const label = polarPoint(index, dimensions.length, radius + 26);
           return (
             <g key={dimension.key}>
               <line
@@ -91,11 +111,14 @@ export function RadarChart({ people, colors }: RadarChartProps) {
         );
         const color = colors[personIndex % colors.length];
         return (
-          <g key={person.id}>
+          <g
+            key={person.id}
+            className="radar-person"
+            style={{ animationDelay: `${personIndex * 90}ms` }}
+          >
             <polygon
               points={pathFromPoints(points)}
-              fill={color}
-              fillOpacity={people.length > 3 ? 0.12 : 0.18}
+              fill={`url(#${gradientPrefix}-fill-${personIndex})`}
               stroke={color}
               strokeWidth="2.5"
             />
@@ -104,8 +127,10 @@ export function RadarChart({ people, colors }: RadarChartProps) {
                 key={`${person.id}-${index}`}
                 cx={point.x}
                 cy={point.y}
-                r="3.8"
-                fill={color}
+                r="4"
+                style={{ fill: "var(--panel)" }}
+                stroke={color}
+                strokeWidth="2.5"
               />
             ))}
           </g>
@@ -118,4 +143,3 @@ export function RadarChart({ people, colors }: RadarChartProps) {
     </svg>
   );
 }
-
