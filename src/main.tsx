@@ -24,12 +24,10 @@ import {
   RotateCcw,
   Search,
   Shield,
-  Sun,
   Target,
   Trash2,
   Upload,
   UsersRound,
-  Zap,
 } from "lucide-react";
 import { RadarChart } from "./components/RadarChart";
 import type { CapabilityScore, Person } from "./types/person";
@@ -50,7 +48,6 @@ import {
 import "./styles.css";
 
 type ModuleId = "compare" | "officers" | "dimensions";
-type ThemeId = "fresh" | "tech";
 type OfficerDraftField =
   | "name"
   | "phone"
@@ -61,15 +58,8 @@ type OfficerDraftField =
   | "gender"
   | "summary";
 
-const chartColorsByTheme: Record<ThemeId, string[]> = {
-  fresh: ["#3563e9", "#0ca678", "#f59e0b", "#8b5cf6", "#06b6d4"],
-  tech: ["#38bdf8", "#34d399", "#fbbf24", "#a78bfa", "#22d3ee"],
-};
-
-const themes: Array<{ id: ThemeId; label: string; icon: ReactNode }> = [
-  { id: "fresh", label: "清新", icon: <Sun size={14} /> },
-  { id: "tech", label: "科技", icon: <Zap size={14} /> },
-];
+// MTDS 数据色板（克制 5 色：蓝 / 青绿 / 橙 / 紫 / 灰蓝）
+const chartColors = ["#2e5aac", "#0e7a6e", "#c97a2b", "#6d4fa8", "#64748b"];
 
 const modules: Array<{
   id: ModuleId;
@@ -115,10 +105,8 @@ function capabilityScore(person: Person, capabilityKey: string) {
 
 function App() {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
   const [activeModule, setActiveModule] = useState<ModuleId>("compare");
-  const [theme, setTheme] = useState<ThemeId>(() =>
-    localStorage.getItem("ability-theme") === "tech" ? "tech" : "fresh",
-  );
   // 默认收起侧栏；用户手动展开后记住选择
   const [sidebarCollapsed, setSidebarCollapsed] = useState(
     () => localStorage.getItem("ability-sidebar") !== "expanded",
@@ -132,6 +120,26 @@ function App() {
   const [storageMessage, setStorageMessage] = useState("正在连接服务端…");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  // ── Toast 通知（操作结果反馈）────────────────────────
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const toastIdRef = useRef(0);
+  const pushToast = useCallback(
+    (message: string, type: ToastItem["type"] = "success") => {
+      const id = ++toastIdRef.current;
+      setToasts((current) => [...current.slice(-2), { id, type, message }]);
+      window.setTimeout(() => {
+        setToasts((current) => current.filter((toast) => toast.id !== id));
+      }, 2400);
+    },
+    [],
+  );
+  const dismissToast = useCallback((id: number) => {
+    setToasts((current) => current.filter((toast) => toast.id !== id));
+  }, []);
+
+  // ── 应用内确认弹窗（替代原生 confirm）──────────────
+  const [confirm, setConfirm] = useState<ConfirmState | null>(null);
 
   // Draft state for officer editing (local, not auto-saved)
   const [draft, setDraft] = useState<Person | null>(null);
@@ -162,17 +170,40 @@ function App() {
     return () => { cancelled = true; };
   }, []);
 
-  // ── Theme & sidebar preferences (persisted) ──────────────
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    localStorage.setItem("ability-theme", theme);
-  }, [theme]);
-
+  // ── Sidebar preference (persisted) ──────────────────────
   useEffect(() => {
     localStorage.setItem("ability-sidebar", sidebarCollapsed ? "collapsed" : "expanded");
   }, [sidebarCollapsed]);
 
-  const chartColors = chartColorsByTheme[theme];
+  // ── 键盘快捷键：/ 聚焦搜索 · 1/2/3 切换模块 · Esc 关闭弹窗 ──
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      const target = event.target as HTMLElement | null;
+      const typing =
+        target != null &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable);
+      if (event.key === "Escape") {
+        setConfirm(null);
+        return;
+      }
+      if (typing || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.key === "/") {
+        event.preventDefault();
+        searchRef.current?.focus();
+      } else if (event.key === "1") {
+        setActiveModule("compare");
+      } else if (event.key === "2") {
+        setActiveModule("officers");
+      } else if (event.key === "3") {
+        setActiveModule("dimensions");
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
   const activeModuleMeta = modules.find((item) => item.id === activeModule) ?? modules[0];
   const keyword = query.trim().toLowerCase();
 
@@ -233,11 +264,11 @@ function App() {
         `警员能力模型备份-${new Date().toISOString().slice(0, 10)}.json`,
         data,
       );
-      setStorageMessage("备份文件已导出");
+      pushToast("备份文件已导出");
     } catch {
-      setStorageMessage("导出失败");
+      pushToast("导出失败", "error");
     }
-  }, []);
+  }, [pushToast]);
 
   const importBackup = useCallback((event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -250,26 +281,36 @@ function App() {
         const parsed = JSON.parse(String(reader.result ?? ""));
         const data = await importData(parsed);
         applyServerData(data);
-        setStorageMessage("备份数据已导入");
+        pushToast("备份数据已导入");
       } catch {
-        setStorageMessage("导入失败：文件格式不正确");
-        window.alert("无法读取该备份文件，请确认它是系统导出的 JSON 文件。");
+        pushToast("导入失败：请确认是系统导出的 JSON 备份文件", "error");
       }
     };
     reader.readAsText(file);
-  }, [applyServerData]);
+  }, [applyServerData, pushToast]);
 
-  const resetLocalData = useCallback(async () => {
-    const confirmed = window.confirm("确定恢复为默认样例数据吗？当前数据会被覆盖。");
-    if (!confirmed) return;
+  const performResetData = useCallback(async () => {
     try {
       const data = await resetData();
       applyServerData(data);
-      setStorageMessage("已恢复默认样例数据");
+      pushToast("已恢复默认样例数据");
     } catch {
-      setStorageMessage("恢复失败");
+      pushToast("恢复失败", "error");
     }
-  }, [applyServerData]);
+  }, [applyServerData, pushToast]);
+
+  const resetLocalData = useCallback(() => {
+    setConfirm({
+      title: "恢复默认数据",
+      message: "确定恢复为默认样例数据吗？当前数据会被覆盖。",
+      danger: true,
+      confirmLabel: "恢复",
+      onConfirm: () => {
+        setConfirm(null);
+        void performResetData();
+      },
+    });
+  }, [performResetData]);
 
   const toggleCompare = useCallback((person: Person) => {
     setSelectedIds((current) => {
@@ -308,19 +349,13 @@ function App() {
         setSelectedIds((current) => [newId, ...current].slice(0, 5));
       }
       setActiveModule("officers");
-      setStorageMessage("警员已新增");
+      pushToast("警员已新增");
     } catch {
-      setStorageMessage("新增失败");
+      pushToast("新增失败", "error");
     }
-  }, [people.length]);
+  }, [people.length, pushToast]);
 
-  const deleteOfficer = useCallback(async (id: string) => {
-    if (people.length <= 1) return;
-    const target = people.find((p) => p.id === id);
-    const confirmed = window.confirm(
-      `确定删除警员「${target?.name ?? id}」吗？此操作不可撤销。`
-    );
-    if (!confirmed) return;
+  const performDeleteOfficer = useCallback(async (id: string) => {
     try {
       const updatedPeople = await apiDeletePerson(id);
       setPeople(updatedPeople);
@@ -330,11 +365,29 @@ function App() {
       });
       if (activeId === id) setActiveId(updatedPeople[0].id);
       if (editingId === id) setEditingId(updatedPeople[0].id);
-      setStorageMessage("警员已删除");
+      pushToast("警员已删除");
     } catch {
-      setStorageMessage("删除失败");
+      pushToast("删除失败", "error");
     }
-  }, [people, activeId, editingId]);
+  }, [activeId, editingId, pushToast]);
+
+  const deleteOfficer = useCallback(
+    (id: string) => {
+      if (people.length <= 1) return;
+      const target = people.find((p) => p.id === id);
+      setConfirm({
+        title: "删除警员",
+        message: `确定删除警员「${target?.name ?? id}」吗？此操作不可撤销。`,
+        danger: true,
+        confirmLabel: "删除",
+        onConfirm: () => {
+          setConfirm(null);
+          void performDeleteOfficer(id);
+        },
+      });
+    },
+    [people, performDeleteOfficer],
+  );
 
   // Sync draft when editing target changes
   useEffect(() => {
@@ -381,11 +434,11 @@ function App() {
       });
       setPeople(updatedPeople);
       setDraftDirty(false);
-      setStorageMessage("警员信息已保存");
+      pushToast("警员信息已保存");
     } catch {
-      setStorageMessage("保存失败");
+      pushToast("保存失败", "error");
     }
-  }, [draft]);
+  }, [draft, pushToast]);
 
   const addDimension = useCallback(async () => {
     try {
@@ -395,11 +448,11 @@ function App() {
       });
       setDimensions(data.dimensions);
       setPeople(data.people);
-      setStorageMessage("维度已新增");
+      pushToast("维度已新增");
     } catch {
-      setStorageMessage("新增维度失败");
+      pushToast("新增维度失败", "error");
     }
-  }, [dimensions.length]);
+  }, [dimensions.length, pushToast]);
 
   const updateDimensionName = useCallback(async (key: string, label: string) => {
     try {
@@ -407,26 +460,38 @@ function App() {
       setDimensions(data.dimensions);
       setPeople(data.people);
     } catch {
-      setStorageMessage("更新维度失败");
+      pushToast("更新维度失败", "error");
     }
-  }, []);
+  }, [pushToast]);
 
-  const deleteDimension = useCallback(async (key: string) => {
-    if (dimensions.length <= 1) return;
-    const target = dimensions.find((d) => d.key === key);
-    const confirmed = window.confirm(
-      `确定删除维度「${target?.label ?? key}」吗？所有警员的该维度评分也将一并移除。`
-    );
-    if (!confirmed) return;
+  const performDeleteDimension = useCallback(async (key: string) => {
     try {
       const data = await apiDeleteDimension(key);
       setDimensions(data.dimensions);
       setPeople(data.people);
-      setStorageMessage("维度已删除");
+      pushToast("维度已删除");
     } catch {
-      setStorageMessage("删除维度失败");
+      pushToast("删除维度失败", "error");
     }
-  }, [dimensions]);
+  }, [pushToast]);
+
+  const deleteDimension = useCallback(
+    (key: string) => {
+      if (dimensions.length <= 1) return;
+      const target = dimensions.find((d) => d.key === key);
+      setConfirm({
+        title: "删除能力维度",
+        message: `确定删除维度「${target?.label ?? key}」吗？所有警员的该维度评分也将一并移除。`,
+        danger: true,
+        confirmLabel: "删除",
+        onConfirm: () => {
+          setConfirm(null);
+          void performDeleteDimension(key);
+        },
+      });
+    },
+    [dimensions, performDeleteDimension],
+  );
 
   // ── Loading / Error screens ─────────────────────────────
 
@@ -507,22 +572,6 @@ function App() {
           ))}
         </nav>
 
-        <div className="theme-switch" role="group" aria-label="界面皮肤">
-          {themes.map((item) => (
-            <button
-              className={theme === item.id ? "active" : ""}
-              type="button"
-              key={item.id}
-              title={`${item.label}皮肤`}
-              aria-pressed={theme === item.id}
-              onClick={() => setTheme(item.id)}
-            >
-              {item.icon}
-              <span>{item.label}</span>
-            </button>
-          ))}
-        </div>
-
         <section className="storage-card">
           <div>
             <span>
@@ -576,8 +625,9 @@ function App() {
             <p>{activeModuleMeta.description}</p>
           </div>
           <label className="search-field">
-            <Search size={17} />
+            <Search size={16} />
             <input
+              ref={searchRef}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               placeholder={
@@ -653,6 +703,19 @@ function App() {
           />
         )}
       </main>
+
+      {confirm && (
+        <ConfirmDialog
+          title={confirm.title}
+          message={confirm.message}
+          danger={confirm.danger}
+          confirmLabel={confirm.confirmLabel}
+          onConfirm={confirm.onConfirm}
+          onCancel={() => setConfirm(null)}
+        />
+      )}
+
+      <ToastStack toasts={toasts} onDismiss={dismissToast} />
     </div>
   );
 }
@@ -1037,6 +1100,94 @@ function PanelTitle({ title, extra }: { title: string; extra?: string }) {
     <div className="panel-title">
       <h2>{title}</h2>
       {extra && <span>{extra}</span>}
+    </div>
+  );
+}
+
+// ── Toast / Confirm 类型与组件（MTDS Dialog / Toast）─────────
+
+interface ToastItem {
+  id: number;
+  type: "success" | "error" | "info";
+  message: string;
+}
+
+interface ConfirmState {
+  title: string;
+  message: string;
+  danger?: boolean;
+  confirmLabel?: string;
+  onConfirm: () => void;
+}
+
+function ToastStack({
+  toasts,
+  onDismiss,
+}: {
+  toasts: ToastItem[];
+  onDismiss: (id: number) => void;
+}) {
+  if (toasts.length === 0) return null;
+  return (
+    <div className="toast-stack" role="status" aria-live="polite">
+      {toasts.map((toast) => (
+        <div key={toast.id} className={`toast ${toast.type}`}>
+          <i aria-hidden="true" />
+          <span>{toast.message}</span>
+          <button type="button" aria-label="关闭通知" onClick={() => onDismiss(toast.id)}>
+            ×
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ConfirmDialog({
+  title,
+  message,
+  danger = false,
+  confirmLabel = "确定",
+  onConfirm,
+  onCancel,
+}: {
+  title: string;
+  message: string;
+  danger?: boolean;
+  confirmLabel?: string;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <div
+      className="dialog-overlay"
+      role="presentation"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onCancel();
+      }}
+    >
+      <div className="dialog" role="dialog" aria-modal="true" aria-label={title}>
+        <h3>{title}</h3>
+        <p>{message}</p>
+        <div className="dialog-actions">
+          <button
+            className="secondary-button"
+            type="button"
+            onClick={onCancel}
+            autoFocus={danger}
+          >
+            取消
+          </button>
+          <button
+            className={danger ? "danger-solid-button" : "primary-button"}
+            type="button"
+            onClick={onConfirm}
+            autoFocus={!danger}
+          >
+            {confirmLabel}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
